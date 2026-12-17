@@ -9,8 +9,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="MailKit" Version="5.1.0" />
-    <PackageReference Include="MimeKit" Version="5.1.0" />
+    <PackageReference Include="MailKit" Version="5.1.1" />
+    <PackageReference Include="MimeKit" Version="5.1.1" />
     <!-- SqlClient 8.0.0 传递引入的 10.0.15 存在 CVE-2026-128145，显式提升到修复版本 -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
     <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
