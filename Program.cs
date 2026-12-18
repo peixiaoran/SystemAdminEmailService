@@ -26,6 +26,14 @@ builder.Services.AddOptions<EmailSettings>()
     .Validate(s => s.Timeout > 0, "EmailSettings:Timeout 必须大于 0")
     .ValidateOnStart();
 
+builder.Services.AddOptions<MinioSettings>()
+    .Bind(builder.Configuration.GetSection("Minio"))
+    .Validate(s => !string.IsNullOrWhiteSpace(s.Endpoint), "Minio:Endpoint 不能为空")
+    .Validate(s => !string.IsNullOrWhiteSpace(s.AccessKey), "Minio:AccessKey 不能为空")
+    .Validate(s => !string.IsNullOrWhiteSpace(s.SecretKey), "Minio:SecretKey 不能为空")
+    .Validate(s => !string.IsNullOrWhiteSpace(s.DefaultBucket), "Minio:DefaultBucket 不能为空")
+    .ValidateOnStart();
+
 builder.Services.AddOptions<EmailSenderOptions>()
     .Bind(builder.Configuration.GetSection("EmailSender"))
     .Validate(o => o.BatchSize > 0, "EmailSender:BatchSize 必须大于 0")
@@ -38,6 +46,7 @@ builder.Services.AddOptions<EmailSenderOptions>()
     .ValidateOnStart();
 
 builder.Services.AddSingleton<EmailOutboxStore>();
+builder.Services.AddSingleton<MinioAttachmentDownloader>();
 builder.Services.AddSingleton<IEmailSender, MailKitEmailSender>();
 builder.Services.AddHostedService<EmailOutboxWorker>();
 

@@ -12,31 +12,48 @@ namespace SystemAdminEmailService.Sending
     public class MailKitEmailSender : IEmailSender
     {
         private readonly EmailSettings _settings;
+        private readonly MinioAttachmentDownloader _attachmentDownloader;
         private readonly ILogger<MailKitEmailSender> _logger;
 
-        public MailKitEmailSender(IOptions<EmailSettings> settings, ILogger<MailKitEmailSender> logger)
+        public MailKitEmailSender(
+            IOptions<EmailSettings> settings,
+            MinioAttachmentDownloader attachmentDownloader,
+            ILogger<MailKitEmailSender> logger)
         {
             _settings = settings.Value;
+            _attachmentDownloader = attachmentDownloader;
             _logger = logger;
         }
 
         public async Task SendAsync(EmailOutboxRow row, CancellationToken cancellationToken)
         {
-            var message = BuildMimeMessage(row);
+            var tempDir = Path.Combine(
+                Path.GetTempPath(),
+                "SystemAdminEmailService",
+                $"{row.EmailId}_{Guid.NewGuid():N}");
+            try
+            {
+                var message = await BuildMimeMessageAsync(row, tempDir, cancellationToken);
 
-            using var client = new SmtpClient { Timeout = _settings.Timeout };
-            var secureSocketOptions = Enum.TryParse<SecureSocketOptions>(_settings.Security, true, out var parsed)
-                ? parsed
-                : SecureSocketOptions.Auto;
+                using var client = new SmtpClient { Timeout = _settings.Timeout };
+                var secureSocketOptions = Enum.TryParse<SecureSocketOptions>(_settings.Security, true, out var parsed)
+                    ? parsed
+                    : SecureSocketOptions.Auto;
 
-            await client.ConnectAsync(_settings.SmtpServer, _settings.Port, secureSocketOptions, cancellationToken);
-            if (!string.IsNullOrWhiteSpace(_settings.UserName))
-                await client.AuthenticateAsync(_settings.UserName, _settings.Password, cancellationToken);
-            await client.SendAsync(new FormatOptions(), new SmtpSendRequest(message), cancellationToken);
-            await client.DisconnectAsync(true, cancellationToken);
+                await client.ConnectAsync(_settings.SmtpServer, _settings.Port, secureSocketOptions, cancellationToken);
+                if (!string.IsNullOrWhiteSpace(_settings.UserName))
+                    await client.AuthenticateAsync(_settings.UserName, _settings.Password, cancellationToken);
+                await client.SendAsync(new FormatOptions(), new SmtpSendRequest(message), cancellationToken);
+                await client.DisconnectAsync(true, cancellationToken);
+            }
+            finally
+            {
+                TryDeleteTempDir(tempDir, row.EmailId);
+            }
         }
 
-        private MimeMessage BuildMimeMessage(EmailOutboxRow row)
+        private async Task<MimeMessage> BuildMimeMessageAsync(
+            EmailOutboxRow row, string tempDir, CancellationToken cancellationToken)
         {
             var to = SplitAddresses(row.ToAddress);
             if (to.Count == 0)
@@ -59,16 +76,58 @@ namespace SystemAdminEmailService.Sending
                 TextBody = row.IsHtml ? null : row.Body
             };
 
-            foreach (var path in SplitAddresses(row.Attachments))
+            var attachments = SplitAddresses(row.Attachments);
+            if (attachments.Count > 0)
             {
-                if (File.Exists(path))
-                    bodyBuilder.Attachments.Add(path);
-                else
-                    _logger.LogWarning("邮件 {EmailId} 的附件不存在，已跳过：{Path}", row.EmailId, path);
+                Directory.CreateDirectory(tempDir);
+                foreach (var attachmentPath in attachments)
+                {
+                    var objectName = attachmentPath.StartsWith("minio://", StringComparison.OrdinalIgnoreCase)
+                        ? attachmentPath["minio://".Length..]
+                        : attachmentPath;
+                    objectName = objectName.TrimStart('/');
+                    if (string.IsNullOrWhiteSpace(objectName))
+                        continue;
+
+                    var fileName = Path.GetFileName(objectName);
+                    if (string.IsNullOrEmpty(fileName))
+                        fileName = Guid.NewGuid().ToString("N");
+                    var localFilePath = Path.Combine(tempDir, fileName);
+
+                    try
+                    {
+                        await _attachmentDownloader.DownloadAsync(objectName, localFilePath, cancellationToken);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        throw new InvalidOperationException($"附件下载失败：{attachmentPath}", ex);
+                    }
+
+                    bodyBuilder.Attachments.Add(localFilePath);
+                }
             }
 
             message.Body = bodyBuilder.ToMessageBody();
             return message;
+        }
+
+        private void TryDeleteTempDir(string tempDir, long emailId)
+        {
+            if (!Directory.Exists(tempDir))
+                return;
+
+            try
+            {
+                Directory.Delete(tempDir, true);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "邮件 {EmailId} 临时附件目录清理失败：{TempDir}", emailId, tempDir);
+            }
         }
 
         private static List<string> SplitAddresses(string? value)

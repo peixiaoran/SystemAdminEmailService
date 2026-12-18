@@ -27,8 +27,8 @@ namespace SystemAdminEmailService.Data
             command.CommandTimeout = _commandTimeout;
             command.CommandText = """
                 UPDATE [Basic].[EmailOutbox]
-                SET Status = 0, NextRetryDate = NULL
-                WHERE Status = 1 AND (NextRetryDate IS NULL OR NextRetryDate <= @Now);
+                SET Status = N'Pending', NextRetryDate = NULL
+                WHERE Status = N'Sending' AND (NextRetryDate IS NULL OR NextRetryDate <= @Now);
                 """;
             command.Parameters.Add("@Now", System.Data.SqlDbType.DateTime2).Value = now;
             return await command.ExecuteNonQueryAsync(cancellationToken);
@@ -46,12 +46,12 @@ namespace SystemAdminEmailService.Data
                 ;WITH Pending AS (
                     SELECT TOP (@BatchSize) *
                     FROM [Basic].[EmailOutbox] WITH (UPDLOCK, READPAST, ROWLOCK)
-                    WHERE Status = 0 AND (NextRetryDate IS NULL OR NextRetryDate <= @Now)
+                    WHERE Status = N'Pending' AND (NextRetryDate IS NULL OR NextRetryDate <= @Now)
                       AND CreatedDate >= @MinCreatedDate
                     ORDER BY CreatedDate, EmailId
                 )
                 UPDATE Pending
-                SET Status = 1, NextRetryDate = @LeaseUntil
+                SET Status = N'Sending', NextRetryDate = @LeaseUntil
                 OUTPUT inserted.EmailId, inserted.ToAddress, inserted.CcAddress, inserted.BccAddress,
                        inserted.Subject, inserted.Body, inserted.IsHtml, inserted.Attachments, inserted.RetryCount;
                 """;
@@ -89,7 +89,7 @@ namespace SystemAdminEmailService.Data
             command.CommandTimeout = _commandTimeout;
             command.CommandText = """
                 UPDATE [Basic].[EmailOutbox]
-                SET Status = 2, SentDate = @SentDate, ErrorMessage = NULL, NextRetryDate = NULL
+                SET Status = N'Sent', SentDate = @SentDate, ErrorMessage = NULL, NextRetryDate = NULL
                 WHERE EmailId = @EmailId;
                 """;
             command.Parameters.Add("@EmailId", System.Data.SqlDbType.BigInt).Value = emailId;
@@ -110,7 +110,7 @@ namespace SystemAdminEmailService.Data
             command.CommandTimeout = _commandTimeout;
             command.CommandText = """
                 UPDATE [Basic].[EmailOutbox]
-                SET Status = CASE WHEN @NextRetryDate IS NULL THEN 3 ELSE 0 END,
+                SET Status = CASE WHEN @NextRetryDate IS NULL THEN N'Failed' ELSE N'Pending' END,
                     RetryCount = RetryCount + 1,
                     ErrorMessage = @ErrorMessage,
                     NextRetryDate = @NextRetryDate
@@ -132,8 +132,8 @@ namespace SystemAdminEmailService.Data
             command.CommandTimeout = _commandTimeout;
             command.CommandText = """
                 UPDATE [Basic].[EmailOutbox]
-                SET Status = 0, NextRetryDate = NULL
-                WHERE EmailId = @EmailId AND Status = 1;
+                SET Status = N'Pending', NextRetryDate = NULL
+                WHERE EmailId = @EmailId AND Status = N'Sending';
                 """;
             command.Parameters.Add("@EmailId", System.Data.SqlDbType.BigInt).Value = emailId;
             await command.ExecuteNonQueryAsync(cancellationToken);
